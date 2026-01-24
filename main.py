@@ -4,6 +4,9 @@ import numpy as np
 import threading
 import time
 from collections import deque
+import os
+import pygame
+from gtts import gTTS
 
 # Import Windows TTS
 try:
@@ -70,31 +73,71 @@ class HandGestureSpeech:
         
         # Gesture to speech mapping
         self.gesture_speech_map = {
-            "Open Palm": "Halo",
-            "Fist": "Saya",
-            "Index Only": "Akbar Wijaya",
-            "Peace": "Mahasiswa Informatika",
-            "Thumbs Up": "Terima kasih"
+            "Open Palm": "Halo Kak! Salam kenal ya!",
+            "Fist": "Semangat 45! UTDI Jaya!",
+            "Index Only": "Kamu cocok banget masuk UTDI!",
+            "Peace": "Kuliah asik? Ya di UTDI dong!",
+            "Thumbs Up": "Mantap! Pilihan cerdas masa depan!",
+            "Call Me": "Hubungi kami buat info lanjut!",
+            "Metal": "UTDI Keren Abis Bro!",
+            "Gun": "Daftar UTDI sekarang juga!",
+            "Pinky": "Janji sukses bareng UTDI!",
+            "Three": "Tiga keunggulan: Cepat, Kerja, Karir!"
         }
         
         # For FPS calculation
         self.prev_time = time.time()
         self.fps = 0
+        
+        # Initialize Pygame Mixer for gTTS playback
+        try:
+            pygame.mixer.init()
+        except Exception as e:
+            print(f"Warning: Could not initialize Pygame mixer: {e}")
 
     def speak(self, text):
-        """Speak text using Windows SAPI"""
-        if self.tts_engine is None:
-            print(f"Cannot speak: TTS engine not initialized")
-            return False
-            
+        """Speak text using gTTS (Indonesian) or fallback to Windows SAPI"""
+        # Try gTTS (ID) first
         try:
-            print(f"Speaking: '{text}'")
-            self.tts_engine.Speak(text)
-            print("Speech completed successfully")
+            print(f"Generating speech (ID): '{text}'")
+            tts = gTTS(text=text, lang='id')
+            
+            # Use unique filename to avoid collision
+            filename = f"speech_{int(time.time()*1000)}.mp3"
+            tts.save(filename)
+            
+            # Play audio
+            pygame.mixer.music.load(filename)
+            pygame.mixer.music.play()
+            
+            # Wait for playback to finish
+            while pygame.mixer.music.get_busy():
+                pygame.time.Clock().tick(10)
+                
+            pygame.mixer.music.unload()
+            try:
+                os.remove(filename)
+            except:
+                pass
+            
+            print("Speech completed (gTTS)")
             return True
+            
         except Exception as e:
-            print(f"Error speaking text: {e}")
-            return False
+            print(f"gTTS failed (likely no internet): {e}")
+            print("Fallback to Windows SAPI...")
+            
+            if self.tts_engine is None:
+                print(f"Cannot speak: SAPI TTS engine not initialized")
+                return False
+                
+            try:
+                self.tts_engine.Speak(text)
+                print("Speech completed (SAPI)")
+                return True
+            except Exception as e:
+                print(f"Error speaking text: {e}")
+                return False
 
     def change_voice(self, voice_index):
         """Change TTS voice"""
@@ -161,36 +204,66 @@ class HandGestureSpeech:
             fingers[finger] = self.is_finger_extended(landmarks, handedness, finger)
         
         # Classify based on rules
+        # Classify based on rules
+        # Helper for checking multiple fingers
+        def check_fingers(active_fingers):
+            # active_fingers is a list of finger names that should be OPEN
+            # All others should be CLOSED
+            for f in finger_names:
+                if f in active_fingers:
+                    if not fingers[f]: return False
+                else:
+                    if fingers[f]: return False
+            return True
+
+        # 1. Open Palm (All open)
         if all(fingers.values()):
             return "Open Palm"
+        
+        # 2. Fist (All closed)
         elif not any(fingers.values()):
             return "Fist"
-        elif (fingers['index'] and 
-              not fingers['middle'] and 
-              not fingers['ring'] and 
-              not fingers['pinky']):
-            return "Index Only"
-        elif (fingers['index'] and 
-              fingers['middle'] and 
-              not fingers['ring'] and 
-              not fingers['pinky']):
+            
+        # 3. Call Me (Thumb + Pinky)
+        elif check_fingers(['thumb', 'pinky']):
+            return "Call Me"
+            
+        # 4. Metal (Index + Pinky)
+        elif check_fingers(['index', 'pinky']):
+            return "Metal"
+            
+        # 5. Gun (Thumb + Index)
+        elif check_fingers(['thumb', 'index']):
+            return "Gun"
+            
+        # 6. Three (Index + Middle + Ring)
+        elif check_fingers(['index', 'middle', 'ring']):
+            return "Three"
+
+        # 7. Peace (Index + Middle)
+        elif check_fingers(['index', 'middle']):
             return "Peace"
-        elif (fingers['thumb'] and 
-              not fingers['index'] and 
-              not fingers['middle'] and 
-              not fingers['ring'] and 
-              not fingers['pinky']):
+
+        # 8. Index Only
+        elif check_fingers(['index']):
+            return "Index Only"
+
+        # 9. Pinky Only
+        elif check_fingers(['pinky']):
+            return "Pinky"
+
+        # 10. Thumbs Up (Thumb only + upright check)
+        elif check_fingers(['thumb']):
             # Optional: Check if thumb is pointing upward
-            # Calculate palm center (average of MCP joints)
-            mcp_indices = [5, 9, 13, 17]  # MCP joints of index, middle, ring, pinky
+            mcp_indices = [5, 9, 13, 17]  # MCP joints
             palm_y = sum(landmarks[i].y for i in mcp_indices) / len(mcp_indices)
             thumb_tip_y = landmarks[4].y
             
-            # Thumb should be higher (smaller y) than palm center
             if thumb_tip_y < palm_y - 0.05:
                 return "Thumbs Up"
             else:
-                return None  # Not a proper thumbs up
+                return None
+        
         else:
             return None
 
@@ -229,13 +302,32 @@ class HandGestureSpeech:
                 x_max = min(w, x_max + padding)
                 y_max = min(h, y_max + padding)
                 
-                cv2.rectangle(frame, (x_min, y_min), (x_max, y_max), (0, 255, 0), 2)
-                
                 # Display speech text instead of gesture name
                 if gesture:
                     speech_text = self.gesture_speech_map.get(gesture, "")
-                    cv2.putText(frame, speech_text, (x_min, y_min - 10), 
-                               cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
+                    
+                    # Draw flashy bounding box
+                    cv2.rectangle(frame, (x_min, y_min), (x_max, y_max), (255, 0, 255), 3)
+                    
+                    # Create a subtitle bar at the bottom
+                    overlay = frame.copy()
+                    cv2.rectangle(overlay, (0, h-80), (w, h), (0, 0, 0), -1)
+                    frame = cv2.addWeighted(overlay, 0.6, frame, 0.4, 0)
+                    
+                    # Calculate text size to center it
+                    font = cv2.FONT_HERSHEY_DUPLEX
+                    scale = 0.8
+                    thickness = 2
+                    (text_width, text_height), _ = cv2.getTextSize(speech_text, font, scale, thickness)
+                    
+                    text_x = (w - text_width) // 2
+                    text_y = h - 30
+                    
+                    # Draw text with shadow/outline for readability
+                    cv2.putText(frame, speech_text, (text_x+2, text_y+2), 
+                               font, scale, (0, 0, 0), thickness+1)
+                    cv2.putText(frame, speech_text, (text_x, text_y), 
+                               font, scale, (0, 255, 255), thickness)
         
         # Add gesture to buffer for stability
         self.gesture_buffer.append(current_gesture)
@@ -283,14 +375,12 @@ class HandGestureSpeech:
         if not cap.isOpened():
             print("Error: Could not open webcam")
             return
+            
+        # Create named window and set to fullscreen
+        window_name = 'Hand Gesture Speech Recognition'
+        cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
+        cv2.setWindowProperty(window_name, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
         
-        print("Hand Gesture Speech Recognition Started")
-        print("Show gestures:")
-        print(" - Open Palm → Halo")
-        print(" - Fist → Saya")
-        print(" - Index Only → Akbar Wijaya")
-        print(" - Peace (V) → Mahasiswa Informatika")
-        print(" - Thumbs Up → Terima kasih")
         print("Press ESC to exit")
         
         while True:
@@ -305,7 +395,7 @@ class HandGestureSpeech:
             processed_frame = self.process_frame(frame)
             
             # Display frame
-            cv2.imshow('Hand Gesture Speech Recognition', processed_frame)
+            cv2.imshow(window_name, processed_frame)
             
             # Exit on ESC
             key = cv2.waitKey(1) & 0xFF
